@@ -1,0 +1,1298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>AetherPop — Real-Time Hand Gesture Bubble Game</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #070b14;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+
+    /* Full-bleed mirrored webcam layer */
+    #webcam-video {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1);
+      z-index: 1;
+      opacity: 0;
+      transition: opacity 0.6s ease;
+    }
+
+    #webcam-video.active {
+      opacity: 1;
+    }
+
+    /* Subtle ambient vignette over camera for crisp contrast */
+    #camera-vignette {
+      position: fixed;
+      inset: 0;
+      z-index: 2;
+      pointer-events: none;
+      background:
+        radial-gradient(circle at 50% 50%, rgba(10, 15, 28, 0.08) 45%, rgba(6, 10, 20, 0.62) 100%),
+        linear-gradient(180deg, rgba(6, 10, 20, 0.45) 0%, rgba(6, 10, 20, 0.05) 22%, rgba(6, 10, 20, 0.05) 80%, rgba(6, 10, 20, 0.5) 100%);
+    }
+
+    /* Non-blocking interactive Bubble & Hand Overlay Canvas */
+    #game-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      z-index: 3;
+      /* Pointer events enabled only when fallback pointer mode is active */
+      pointer-events: none;
+    }
+
+    #game-canvas.pointer-mode {
+      pointer-events: auto;
+      cursor: none;
+    }
+
+    /* Glassmorphism HUD components */
+    .glass-panel {
+      background: rgba(13, 19, 34, 0.64);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    }
+
+    @keyframes counterBounce {
+      0% { transform: scale(1); }
+      35% { transform: scale(1.26); color: #67e8f9; }
+      100% { transform: scale(1); }
+    }
+
+    .pop-bump {
+      animation: counterBounce 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    @keyframes floatSlow {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(-8px); }
+    }
+
+    .float-slow {
+      animation: floatSlow 4s ease-in-out infinite;
+    }
+  </style>
+</head>
+<body class="text-white antialiased">
+
+  <!-- Mirrored Webcam Video Feed -->
+  <video id="webcam-video" autoplay playsinline muted></video>
+
+  <!-- Ambient Contrast Vignette -->
+  <div id="camera-vignette"></div>
+
+  <!-- Main 60fps Bubble + Hand Fingertip Canvas -->
+  <canvas id="game-canvas"></canvas>
+
+  <!-- Top HUD Bar (Non-intrusive, clean modular overlay) -->
+  <header class="fixed top-0 left-0 right-0 z-20 p-3 sm:p-5 flex flex-wrap items-center justify-between gap-3 pointer-events-none">
+    <!-- Brand & Live Pop Counter -->
+    <div class="flex items-center gap-3 pointer-events-auto">
+      <div class="glass-panel rounded-2xl px-4 py-2.5 flex items-center gap-3.5">
+        <div class="relative flex items-center justify-center w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-400/30 to-fuchsia-500/30 border border-white/20">
+          <svg class="w-5 h-5 text-cyan-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="10" cy="13" r="7" />
+            <circle cx="17.5" cy="6.5" r="3" />
+            <path d="M7.5 10.5a3 3 0 0 1 2.5-1.5" stroke-linecap="round" />
+          </svg>
+        </div>
+        <div>
+          <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-300/80">Bubbles Popped</div>
+          <div id="pop-counter" class="text-2xl sm:text-3xl font-extrabold tracking-tight leading-none text-white tabular-nums">0</div>
+        </div>
+      </div>
+
+      <!-- Hand Tracking Status Pill -->
+      <div class="glass-panel rounded-2xl px-3.5 py-2.5 hidden sm:flex items-center gap-2.5">
+        <span id="tracking-dot" class="w-2.5 h-2.5 rounded-full bg-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.8)]"></span>
+        <div>
+          <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Tracking Input</div>
+          <div id="tracking-status" class="text-xs font-semibold text-slate-100">Waiting to Start</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modular Controls (Designed to coexist with existing gesture features) -->
+    <div class="flex items-center gap-2 pointer-events-auto">
+      <!-- Toggle Bubble Layer Active/Paused without stopping hand tracking -->
+      <button
+        id="toggle-bubbles-btn"
+        title="Pause or resume bubble spawning & interaction without affecting hand tracking"
+        class="glass-panel hover:bg-white/15 active:scale-95 transition-all rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-semibold flex items-center gap-2 text-cyan-200 border-cyan-400/30"
+      >
+        <span id="bubble-layer-indicator" class="w-2 h-2 rounded-full bg-emerald-400"></span>
+        <span id="bubble-layer-label">Bubbles: ON</span>
+      </button>
+
+      <!-- Bubble Density Selector -->
+      <button
+        id="density-btn"
+        title="Cycle bubble stream density"
+        class="glass-panel hover:bg-white/15 active:scale-95 transition-all rounded-xl px-3 py-2.5 text-xs sm:text-sm font-medium text-slate-200 hidden md:flex items-center gap-1.5"
+      >
+        <span>Stream:</span>
+        <span id="density-label" class="font-semibold text-white">Normal</span>
+      </button>
+
+      <!-- Toggle Skeleton Overlay -->
+      <button
+        id="skeleton-btn"
+        title="Toggle subtle hand landmark guides"
+        class="glass-panel hover:bg-white/15 active:scale-95 transition-all rounded-xl p-2.5 text-slate-200"
+        aria-label="Toggle hand guides"
+      >
+        <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <path d="M18 11V6a2 2 0 0 0-4 0v4M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8" stroke-linecap="round" />
+          <path d="M18 11a2 2 0 1 1 4 0v3a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" stroke-linecap="round" />
+        </svg>
+      </button>
+
+      <!-- Sound Toggle -->
+      <button
+        id="sound-btn"
+        title="Toggle synthesized pop sound"
+        class="glass-panel hover:bg-white/15 active:scale-95 transition-all rounded-xl p-2.5 text-slate-200"
+        aria-label="Toggle Sound"
+      >
+        <svg id="sound-icon-on" class="w-5 h-5 text-cyan-300" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07" stroke-linecap="round" />
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14" stroke-linecap="round" />
+        </svg>
+        <svg id="sound-icon-off" class="w-5 h-5 text-rose-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+          <line x1="23" y1="9" x2="17" y2="15" stroke-linecap="round" />
+          <line x1="17" y1="9" x2="23" y2="15" stroke-linecap="round" />
+        </svg>
+      </button>
+
+      <!-- Reset Score -->
+      <button
+        id="reset-btn"
+        title="Reset counter"
+        class="glass-panel hover:bg-white/15 active:scale-95 transition-all rounded-xl p-2.5 text-slate-200"
+        aria-label="Reset Counter"
+      >
+        <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M3 3v5h5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Start / Camera Permission Overlay -->
+  <main id="start-overlay" class="fixed inset-0 z-30 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-md transition-opacity duration-500">
+    <div class="glass-panel max-w-md w-full rounded-3xl p-6 sm:p-8 text-center relative overflow-hidden">
+      <!-- Decorative glossy bubble accents -->
+      <div class="absolute -top-12 -right-12 w-36 h-36 rounded-full bg-cyan-400/20 blur-2xl pointer-events-none"></div>
+      <div class="absolute -bottom-12 -left-12 w-36 h-36 rounded-full bg-fuchsia-500/20 blur-2xl pointer-events-none"></div>
+
+      <div class="float-slow mx-auto mb-5 w-20 h-20 rounded-full bg-gradient-to-tr from-cyan-400/30 via-sky-300/20 to-fuchsia-400/30 border border-white/30 flex items-center justify-center shadow-[0_0_40px_rgba(56,189,248,0.35)]">
+        <svg class="w-10 h-10 text-cyan-200" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+          <circle cx="11" cy="13" r="7.5" />
+          <path d="M8 10a3.5 3.5 0 0 1 3-1.8" stroke-linecap="round" />
+          <circle cx="18.5" cy="5.5" r="2.5" />
+        </svg>
+      </div>
+
+      <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-white mb-2">
+        AetherPop Hand Studio
+      </h1>
+      <p class="text-sm text-slate-300 leading-relaxed mb-6">
+        Touch and sweep floating iridescent bubbles using your <span class="text-cyan-300 font-semibold">left or right index fingertip</span> in real time. Powered by local on-device MediaPipe hand tracking.
+      </p>
+
+      <!-- Status / Error Message Box (No alert() used) -->
+      <div id="overlay-status-box" class="hidden mb-5 rounded-2xl bg-amber-500/15 border border-amber-400/30 px-4 py-3 text-xs text-amber-200 text-left leading-relaxed"></div>
+
+      <div class="flex flex-col gap-3">
+        <button
+          id="start-camera-btn"
+          class="w-full py-3.5 px-5 rounded-2xl font-bold text-sm sm:text-base text-slate-950 bg-gradient-to-r from-cyan-300 via-sky-300 to-teal-300 hover:brightness-110 active:scale-[0.99] transition-all shadow-[0_8px_28px_rgba(56,189,248,0.4)] flex items-center justify-center gap-2.5"
+        >
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M23 7l-7 5 7 5V7z" stroke-linejoin="round" />
+            <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+          </svg>
+          <span id="start-btn-text">Enable Camera & Play</span>
+        </button>
+
+        <button
+          id="start-demo-btn"
+          class="w-full py-3 px-5 rounded-2xl font-semibold text-xs sm:text-sm text-slate-200 bg-white/10 hover:bg-white/15 border border-white/15 active:scale-[0.99] transition-all"
+        >
+          Use Touch / Mouse Fallback Mode
+        </button>
+      </div>
+
+      <p class="mt-5 text-[11px] text-slate-400">
+        Your camera stream is processed 100% locally in your browser and never leaves your device.
+      </p>
+    </div>
+  </main>
+
+  <!-- Subtle Bottom Hint Pill -->
+  <footer id="bottom-hint" class="fixed bottom-4 left-1/2 -translate-x-1/2 z-20 pointer-events-none opacity-0 transition-opacity duration-500 hidden lg:block">
+    <div class="glass-panel rounded-full px-4 py-2 text-xs text-slate-200/90 flex items-center gap-2 whitespace-nowrap">
+      <span class="inline-block w-2 h-2 rounded-full bg-cyan-400 animate-ping"></span>
+      <span id="hint-text">Raise either hand and touch bubbles with your index fingertip</span>
+    </div>
+  </footer>
+
+  <!-- Modular ES Module Script using MediaPipe Tasks Vision -->
+  <script type="module">
+    import {
+      FilesetResolver,
+      HandLandmarker
+    } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+    /**
+     * ============================================================================
+     * MODULE 1: PopAudioEngine
+     * Synthesizes crisp, organic, size-pitched bubble pops via Web Audio API.
+     * Zero external sound files needed, zero network latency.
+     * ============================================================================
+     */
+    class PopAudioEngine {
+      constructor() {
+        this.ctx = null;
+        this.enabled = true;
+      }
+
+      unlock() {
+        if (!this.ctx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (AudioCtx) {
+            this.ctx = new AudioCtx();
+          }
+        }
+        if (this.ctx && this.ctx.state === "suspended") {
+          this.ctx.resume().catch(() => {});
+        }
+      }
+
+      setEnabled(flag) {
+        this.enabled = Boolean(flag);
+      }
+
+      playPop(radius = 36) {
+        if (!this.enabled) return;
+        this.unlock();
+        if (!this.ctx) return;
+
+        try {
+          const now = this.ctx.currentTime;
+          // Smaller bubbles pop at higher pitch; larger bubbles pop deeper
+          const normalizedSize = Math.max(0, Math.min(1, (radius - 20) / 45));
+          const baseFreq = 680 - normalizedSize * 300 + (Math.random() * 60 - 30);
+
+          // Main resonant droplet sweep
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(baseFreq * 0.78, now);
+          osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.95, now + 0.065);
+          osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.25, now + 0.095);
+
+          gain.gain.setValueAtTime(0.001, now);
+          gain.gain.linearRampToValueAtTime(0.32, now + 0.008);
+          gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.095);
+
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+
+          osc.start(now);
+          osc.stop(now + 0.1);
+
+          // Subtle crisp air-snap transient
+          const snapOsc = this.ctx.createOscillator();
+          const snapGain = this.ctx.createGain();
+          snapOsc.type = "triangle";
+          snapOsc.frequency.setValueAtTime(baseFreq * 2.4, now);
+          snapOsc.frequency.exponentialRampToValueAtTime(180, now + 0.032);
+
+          snapGain.gain.setValueAtTime(0.12, now);
+          snapGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.035);
+
+          snapOsc.connect(snapGain);
+          snapGain.connect(this.ctx.destination);
+
+          snapOsc.start(now);
+          snapOsc.stop(now + 0.04);
+        } catch (err) {
+          // Fail silently if browser blocks audio context
+        }
+      }
+    }
+
+    /**
+     * ============================================================================
+     * MODULE 2: HandTrackerModule
+     * Real-time dual-hand tracker using MediaPipe HandLandmarker.
+     * Designed as a non-exclusive event emitter so existing gesture listeners
+     * can subscribe alongside the Bubble Game without interference.
+     * ============================================================================
+     */
+    class HandTrackerModule {
+      constructor(videoElement) {
+        this.video = videoElement;
+        this.landmarker = null;
+        this.isRunning = false;
+        this.lastVideoTime = -1;
+        this.listeners = new Set();
+        // Exponential smoothing map per hand slot to eliminate jitter while keeping zero-lag feel
+        this.smoothedTips = new Map();
+      }
+
+      subscribe(callback) {
+        this.listeners.add(callback);
+        return () => this.listeners.delete(callback);
+      }
+
+      emit(payload) {
+        for (const listener of this.listeners) {
+          try {
+            listener(payload);
+          } catch (err) {
+            console.error("HandTracker subscriber error:", err);
+          }
+        }
+      }
+
+      async initialize(onProgress) {
+        if (this.landmarker) return;
+        if (onProgress) onProgress("Loading MediaPipe hand tracking model...");
+
+        const vision = await FilesetResolver.forVisionTasks(
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+        );
+
+        try {
+          this.landmarker = await HandLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath:
+                "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+              delegate: "GPU"
+            },
+            runningMode: "VIDEO",
+            numHands: 2,
+            minHandDetectionConfidence: 0.55,
+            minHandPresenceConfidence: 0.55,
+            minTrackingConfidence: 0.55
+          });
+        } catch (gpuErr) {
+          // Fallback to CPU delegate if WebGL/GPU delegate is unavailable
+          this.landmarker = await HandLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath:
+                "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+              delegate: "CPU"
+            },
+            runningMode: "VIDEO",
+            numHands: 2,
+            minHandDetectionConfidence: 0.55,
+            minHandPresenceConfidence: 0.55,
+            minTrackingConfidence: 0.55
+          });
+        }
+      }
+
+      async startCamera() {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error("Camera API is not supported in this browser.");
+        }
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: "user",
+            width: { ideal: 1280 },
+            height: { ideal: 720 }
+          },
+          audio: false
+        });
+
+        this.video.srcObject = stream;
+        await new Promise((resolve) => {
+          this.video.onloadedmetadata = () => resolve();
+        });
+        await this.video.play();
+        this.video.classList.add("active");
+        this.isRunning = true;
+      }
+
+      /**
+       * Maps normalized video landmark coordinates (0..1) into full-bleed
+       * object-fit: cover + scaleX(-1) mirrored viewport coordinates.
+       */
+      mapVideoPointToScreen(normX, normY, viewportW, viewportH) {
+        const videoW = this.video.videoWidth || 1280;
+        const videoH = this.video.videoHeight || 720;
+
+        const videoAspect = videoW / videoH;
+        const screenAspect = viewportW / viewportH;
+
+        let drawW, drawH, offsetX, offsetY;
+        if (screenAspect > videoAspect) {
+          drawW = viewportW;
+          drawH = viewportW / videoAspect;
+          offsetX = 0;
+          offsetY = (viewportH - drawH) * 0.5;
+        } else {
+          drawH = viewportH;
+          drawW = viewportH * videoAspect;
+          offsetX = (viewportW - drawW) * 0.5;
+          offsetY = 0;
+        }
+
+        // Mirror X horizontally to match CSS transform: scaleX(-1)
+        const mirroredX = 1 - normX;
+        const x = offsetX + mirroredX * drawW;
+        const y = offsetY + normY * drawH;
+        return { x, y };
+      }
+
+      processFrame(timestampMs, viewportW, viewportH) {
+        if (!this.isRunning || !this.landmarker || this.video.readyState < 2) {
+          return [];
+        }
+
+        if (this.video.currentTime === this.lastVideoTime) {
+          return this.lastHands || [];
+        }
+        this.lastVideoTime = this.video.currentTime;
+
+        const result = this.landmarker.detectForVideo(this.video, timestampMs);
+        const hands = [];
+        const activeKeys = new Set();
+
+        if (result && result.landmarks && result.landmarks.length > 0) {
+          result.landmarks.forEach((landmarks, idx) => {
+            // Landmark 8 is INDEX_FINGER_TIP
+            const rawTip = landmarks[8];
+            if (!rawTip) return;
+
+            const rawScreen = this.mapVideoPointToScreen(
+              rawTip.x,
+              rawTip.y,
+              viewportW,
+              viewportH
+            );
+
+            // Determine handedness label (MediaPipe matches mirrored selfie view directly)
+            const handednessEntry =
+              result.handednesses && result.handednesses[idx] && result.handednesses[idx][0];
+            const rawCategory = handednessEntry ? handednessEntry.categoryName : `Hand${idx}`;
+            const label = rawCategory;
+
+            const key = `${label}-${idx}`;
+            activeKeys.add(key);
+
+            // Light adaptive smoothing: responsive for fast sweeps, rock-steady when still
+            const prev = this.smoothedTips.get(key);
+            let tipX = rawScreen.x;
+            let tipY = rawScreen.y;
+            if (prev) {
+              const dist = Math.hypot(rawScreen.x - prev.x, rawScreen.y - prev.y);
+              const alpha = dist > 45 ? 0.85 : 0.62;
+              tipX = prev.x + (rawScreen.x - prev.x) * alpha;
+              tipY = prev.y + (rawScreen.y - prev.y) * alpha;
+            }
+            this.smoothedTips.set(key, { x: tipX, y: tipY });
+
+            const mappedLandmarks = landmarks.map((pt) =>
+              this.mapVideoPointToScreen(pt.x, pt.y, viewportW, viewportH)
+            );
+
+            hands.push({
+              id: key,
+              label,
+              indexTip: { x: tipX, y: tipY },
+              landmarks: mappedLandmarks
+            });
+          });
+        }
+
+        // Purge stale hand smoothing entries
+        for (const k of this.smoothedTips.keys()) {
+          if (!activeKeys.has(k)) {
+            this.smoothedTips.delete(k);
+          }
+        }
+
+        this.lastHands = hands;
+        this.emit({ hands, timestampMs });
+        return hands;
+      }
+    }
+
+    /**
+     * ============================================================================
+     * MODULE 3: BubbleGameLayer
+     * Self-contained interactive Bubble Simulation & Rendering Layer:
+     * - Glossy, iridescent, translucent bubbles with specular highlights
+     * - Organic upward buoyancy + sinusoidal horizontal drift
+     * - Exact fingertip collision detection (physical overlap only)
+     * - Single-pop state locking so each bubble pops strictly once
+     * - Splash droplets, sparkling stars, expanding shockwaves, and fingertip rings
+     * ============================================================================
+     */
+    class BubbleGameLayer {
+      constructor({ canvas, audioEngine, onScoreChange }) {
+        this.canvas = canvas;
+        this.ctx = canvas.getContext("2d", { alpha: true });
+        this.audio = audioEngine;
+        this.onScoreChange = onScoreChange;
+
+        this.enabled = true;
+        this.showSkeleton = true;
+        this.score = 0;
+
+        // Curated iridescent pastel palette for realistic soap-film reflections
+        this.palette = [
+          { h: 192, s: 95, l: 72 }, // Aqua Cyan
+          { h: 285, s: 88, l: 76 }, // Orchid Magenta
+          { h: 215, s: 94, l: 74 }, // Sky Sapphire
+          { h: 332, s: 90, l: 76 }, // Rose Iridescence
+          { h: 162, s: 85, l: 70 }, // Mint Pearl
+          { h: 44,  s: 95, l: 74 }  // Warm Sunlit Gold
+        ];
+
+        this.densityPresets = [
+          { name: "Gentle", targetCount: 11, spawnInterval: 0.58 },
+          { name: "Normal", targetCount: 18, spawnInterval: 0.36 },
+          { name: "Abundant", targetCount: 28, spawnInterval: 0.22 }
+        ];
+        this.densityIndex = 1;
+
+        this.bubbles = [];
+        this.particles = [];
+        this.sparkles = [];
+        this.shockwaves = [];
+        this.contactPulses = [];
+
+        this.nextBubbleId = 1;
+        this.spawnTimer = 0;
+        this.width = window.innerWidth;
+        this.height = window.innerHeight;
+        this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        this.resize();
+        this.seedInitialBubbles();
+      }
+
+      resize() {
+        this.width = window.innerWidth;
+        this.height = window.innerHeight;
+        this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        this.canvas.width = Math.floor(this.width * this.dpr);
+        this.canvas.height = Math.floor(this.height * this.dpr);
+        this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      }
+
+      setEnabled(flag) {
+        this.enabled = Boolean(flag);
+      }
+
+      toggleSkeleton() {
+        this.showSkeleton = !this.showSkeleton;
+        return this.showSkeleton;
+      }
+
+      cycleDensity() {
+        this.densityIndex = (this.densityIndex + 1) % this.densityPresets.length;
+        return this.densityPresets[this.densityIndex];
+      }
+
+      resetScore() {
+        this.score = 0;
+        if (this.onScoreChange) this.onScoreChange(this.score);
+      }
+
+      getActiveTargetCount() {
+        const base = this.densityPresets[this.densityIndex].targetCount;
+        // Scale gracefully on compact mobile viewports so screen isn't overcrowded
+        const screenScale = this.width < 640 ? 0.72 : 1.0;
+        return Math.max(7, Math.round(base * screenScale));
+      }
+
+      seedInitialBubbles() {
+        this.bubbles = [];
+        const initialCount = Math.floor(this.getActiveTargetCount() * 0.75);
+        for (let i = 0; i < initialCount; i++) {
+          const b = this.createBubble(true);
+          this.bubbles.push(b);
+        }
+      }
+
+      createBubble(randomVertical = false) {
+        const minR = this.width < 640 ? 22 : 26;
+        const maxR = this.width < 640 ? 48 : 62;
+        const radius = minR + Math.random() * (maxR - minR);
+
+        const color = this.palette[Math.floor(Math.random() * this.palette.length)];
+        const margin = radius + 16;
+        const baseX = margin + Math.random() * Math.max(40, this.width - margin * 2);
+        const y = randomVertical
+          ? this.height * (0.25 + Math.random() * 0.8)
+          : this.height + radius + 8 + Math.random() * 45;
+
+        // Gentle upward float speed (smaller bubbles drift slightly faster or varied)
+        const speedY = 48 + Math.random() * 68;
+
+        return {
+          id: this.nextBubbleId++,
+          x: baseX,
+          baseX,
+          y,
+          radius,
+          speedY,
+          swayAmplitude: 14 + Math.random() * 28,
+          swayFrequency: 0.7 + Math.random() * 1.1,
+          swayPhase: Math.random() * Math.PI * 2,
+          wobblePhase: Math.random() * Math.PI * 2,
+          wobbleSpeed: 1.8 + Math.random() * 1.6,
+          color,
+          popped: false // Guard flag ensuring single-pop accuracy
+        };
+      }
+
+      /**
+       * Checks strict physical overlap between index fingertip and each bubble.
+       * Fingertip visual contact radius is small (6px) so nearby misses do NOT trigger pops.
+       */
+      checkFingertipCollisions(hands) {
+        if (!this.enabled || !hands || hands.length === 0) return;
+
+        const fingertipContactRadius = 6;
+
+        for (const hand of hands) {
+          const tip = hand.indexTip;
+          if (!tip) continue;
+
+          for (let i = this.bubbles.length - 1; i >= 0; i--) {
+            const bubble = this.bubbles[i];
+            if (bubble.popped) continue;
+
+            const dx = tip.x - bubble.x;
+            const dy = tip.y - bubble.y;
+            const distSq = dx * dx + dy * dy;
+            const hitDist = bubble.radius + fingertipContactRadius;
+
+            if (distSq <= hitDist * hitDist) {
+              // Lock bubble immediately so it can NEVER trigger twice
+              bubble.popped = true;
+              this.triggerBubblePop(bubble, tip);
+              this.bubbles.splice(i, 1);
+
+              // Immediately queue replacement bubble to sustain continuous flow
+              if (this.bubbles.length < this.getActiveTargetCount()) {
+                this.bubbles.push(this.createBubble(false));
+              }
+            }
+          }
+        }
+      }
+
+      triggerBubblePop(bubble, contactPoint) {
+        this.score += 1;
+        if (this.onScoreChange) this.onScoreChange(this.score);
+
+        // Play size-tuned bubble pop audio
+        this.audio.playPop(bubble.radius);
+
+        const { x, y, radius, color } = bubble;
+
+        // 1. Expanding iridescent shockwave ring
+        this.shockwaves.push({
+          x,
+          y,
+          radius: radius * 0.65,
+          maxRadius: radius * 1.85,
+          alpha: 0.9,
+          hue: color.h
+        });
+
+        // 2. Fingertip contact feedback pulse
+        this.contactPulses.push({
+          x: contactPoint.x,
+          y: contactPoint.y,
+          radius: 6,
+          maxRadius: 34,
+          alpha: 1.0,
+          hue: color.h
+        });
+
+        // 3. Colorful liquid splash droplets
+        const dropletCount = Math.min(24, Math.max(12, Math.round(radius * 0.42)));
+        for (let i = 0; i < dropletCount; i++) {
+          const angle = (Math.PI * 2 * i) / dropletCount + (Math.random() * 0.35 - 0.175);
+          const speed = 95 + Math.random() * 210;
+          this.particles.push({
+            x: x + Math.cos(angle) * (radius * 0.45),
+            y: y + Math.sin(angle) * (radius * 0.45),
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed,
+            size: 2.2 + Math.random() * 3.8,
+            alpha: 1,
+            decay: 1.7 + Math.random() * 0.9,
+            hue: (color.h + (Math.random() * 44 - 22) + 360) % 360
+          });
+        }
+
+        // 4. Crisp sparkling star bursts
+        const sparkleCount = 8;
+        for (let i = 0; i < sparkleCount; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const dist = Math.random() * radius * 0.85;
+          this.sparkles.push({
+            x: x + Math.cos(angle) * dist,
+            y: y + Math.sin(angle) * dist,
+            size: 4 + Math.random() * 6,
+            alpha: 1,
+            decay: 2.3 + Math.random() * 0.8,
+            rotation: Math.random() * Math.PI
+          });
+        }
+      }
+
+      update(dt, elapsedSec, hands) {
+        const clampedDt = Math.min(dt, 0.05);
+
+        if (this.enabled) {
+          const preset = this.densityPresets[this.densityIndex];
+          const targetCount = this.getActiveTargetCount();
+
+          // Continuous spawning from bottom
+          this.spawnTimer += clampedDt;
+          if (this.bubbles.length < targetCount && this.spawnTimer >= preset.spawnInterval) {
+            this.spawnTimer = 0;
+            this.bubbles.push(this.createBubble(false));
+          }
+
+          // Update floating bubble positions & sinusoidal horizontal drift
+          for (let i = this.bubbles.length - 1; i >= 0; i--) {
+            const b = this.bubbles[i];
+            b.y -= b.speedY * clampedDt;
+
+            const swayOffset =
+              Math.sin(elapsedSec * b.swayFrequency + b.swayPhase) * b.swayAmplitude;
+            b.x = Math.max(
+              b.radius + 8,
+              Math.min(this.width - b.radius - 8, b.baseX + swayOffset)
+            );
+
+            // Remove bubbles that exit the top of the screen and spawn a fresh one
+            if (b.y + b.radius < -12) {
+              this.bubbles.splice(i, 1);
+              if (this.bubbles.length < targetCount) {
+                this.bubbles.push(this.createBubble(false));
+              }
+            }
+          }
+
+          // Run accurate fingertip overlap detection
+          this.checkFingertipCollisions(hands);
+        }
+
+        // Update splash droplets
+        for (let i = this.particles.length - 1; i >= 0; i--) {
+          const p = this.particles[i];
+          p.x += p.vx * clampedDt;
+          p.y += p.vy * clampedDt;
+          p.vy += 240 * clampedDt; // Subtle gravity arc
+          p.vx *= 0.96;
+          p.alpha -= p.decay * clampedDt;
+          if (p.alpha <= 0) {
+            this.particles.splice(i, 1);
+          }
+        }
+
+        // Update sparkles
+        for (let i = this.sparkles.length - 1; i >= 0; i--) {
+          const s = this.sparkles[i];
+          s.alpha -= s.decay * clampedDt;
+          s.rotation += 2.5 * clampedDt;
+          if (s.alpha <= 0) {
+            this.sparkles.splice(i, 1);
+          }
+        }
+
+        // Update pop shockwaves
+        for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+          const sw = this.shockwaves[i];
+          sw.radius += (sw.maxRadius - sw.radius) * Math.min(1, 14 * clampedDt);
+          sw.alpha -= 3.2 * clampedDt;
+          if (sw.alpha <= 0) {
+            this.shockwaves.splice(i, 1);
+          }
+        }
+
+        // Update fingertip contact feedback pulses
+        for (let i = this.contactPulses.length - 1; i >= 0; i--) {
+          const cp = this.contactPulses[i];
+          cp.radius += (cp.maxRadius - cp.radius) * Math.min(1, 16 * clampedDt);
+          cp.alpha -= 3.6 * clampedDt;
+          if (cp.alpha <= 0) {
+            this.contactPulses.splice(i, 1);
+          }
+        }
+      }
+
+      /**
+       * Renders a realistic, transparent, glossy soap bubble with:
+       * - Translucent radial depth gradient
+       * - Iridescent rim spectrum
+       * - Primary curved top-left window highlight
+       * - Secondary bottom-right caustic bounce reflection
+       */
+      drawGlossyBubble(b, elapsedSec) {
+        const ctx = this.ctx;
+        const wobble = Math.sin(elapsedSec * b.wobbleSpeed + b.wobblePhase) * 0.035;
+        const rx = b.radius * (1 + wobble);
+        const ry = b.radius * (1 - wobble);
+        const { h, s, l } = b.color;
+
+        ctx.save();
+        ctx.translate(b.x, b.y);
+
+        // 1. Translucent spherical body gradient
+        const bodyGrad = ctx.createRadialGradient(
+          -rx * 0.28,
+          -ry * 0.28,
+          rx * 0.08,
+          0,
+          0,
+          Math.max(rx, ry)
+        );
+        bodyGrad.addColorStop(0, `hsla(${h}, ${s}%, 96%, 0.14)`);
+        bodyGrad.addColorStop(0.55, `hsla(${h}, ${s}%, ${l}%, 0.12)`);
+        bodyGrad.addColorStop(0.84, `hsla(${(h + 45) % 360}, ${s}%, ${l}%, 0.28)`);
+        bodyGrad.addColorStop(1, `hsla(${(h + 95) % 360}, 95%, 82%, 0.56)`);
+
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fillStyle = bodyGrad;
+        ctx.fill();
+
+        // 2. Crisp iridescent outer rim
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = `hsla(${h}, 95%, 86%, 0.65)`;
+        ctx.stroke();
+
+        // 3. Secondary warm/cool inner rim arc (lower right bounce reflection)
+        ctx.beginPath();
+        ctx.arc(0, 0, b.radius * 0.84, 0.18 * Math.PI, 0.68 * Math.PI);
+        ctx.lineWidth = Math.max(1.5, b.radius * 0.055);
+        ctx.lineCap = "round";
+        ctx.strokeStyle = `hsla(${(h + 130) % 360}, 95%, 84%, 0.34)`;
+        ctx.stroke();
+
+        // 4. Primary glossy top-left specular crescent highlight
+        ctx.save();
+        ctx.rotate(-Math.PI / 4);
+        const specGrad = ctx.createLinearGradient(0, -b.radius * 0.78, 0, -b.radius * 0.35);
+        specGrad.addColorStop(0, "rgba(255, 255, 255, 0.88)");
+        specGrad.addColorStop(1, "rgba(255, 255, 255, 0.05)");
+
+        ctx.beginPath();
+        ctx.ellipse(0, -b.radius * 0.56, b.radius * 0.38, b.radius * 0.16, 0, 0, Math.PI * 2);
+        ctx.fillStyle = specGrad;
+        ctx.fill();
+
+        // Crisp pinpoint glint next to main highlight
+        ctx.beginPath();
+        ctx.arc(-b.radius * 0.44, -b.radius * 0.38, Math.max(1.8, b.radius * 0.065), 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
+        ctx.fill();
+        ctx.restore();
+
+        ctx.restore();
+      }
+
+      drawSparkle(s) {
+        const ctx = this.ctx;
+        ctx.save();
+        ctx.translate(s.x, s.y);
+        ctx.rotate(s.rotation);
+        ctx.globalAlpha = Math.max(0, s.alpha);
+
+        ctx.beginPath();
+        const rOuter = s.size;
+        const rInner = s.size * 0.28;
+        for (let i = 0; i < 8; i++) {
+          const r = i % 2 === 0 ? rOuter : rInner;
+          const a = (i * Math.PI) / 4;
+          if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.closePath();
+        ctx.fillStyle = "#ffffff";
+        ctx.shadowColor = "#67e8f9";
+        ctx.shadowBlur = 8;
+        ctx.fill();
+        ctx.restore();
+      }
+
+      drawHands(hands) {
+        if (!hands || hands.length === 0) return;
+        const ctx = this.ctx;
+
+        for (const hand of hands) {
+          // Optional subtle index finger guide line (landmarks 5 -> 6 -> 7 -> 8)
+          if (this.showSkeleton && hand.landmarks && hand.landmarks.length >= 9) {
+            const chain = [5, 6, 7, 8];
+            ctx.save();
+            ctx.beginPath();
+            chain.forEach((lmIdx, i) => {
+              const pt = hand.landmarks[lmIdx];
+              if (i === 0) ctx.moveTo(pt.x, pt.y);
+              else ctx.lineTo(pt.x, pt.y);
+            });
+            ctx.strokeStyle = "rgba(103, 232, 249, 0.35)";
+            ctx.lineWidth = 2.5;
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
+            ctx.stroke();
+
+            // Subtle joint dots along index finger
+            for (const lmIdx of [5, 6, 7]) {
+              const pt = hand.landmarks[lmIdx];
+              ctx.beginPath();
+              ctx.arc(pt.x, pt.y, 3, 0, Math.PI * 2);
+              ctx.fillStyle = "rgba(255, 255, 255, 0.45)";
+              ctx.fill();
+            }
+            ctx.restore();
+          }
+
+          // Precision Index Fingertip Contact Cursor
+          const tip = hand.indexTip;
+          if (tip) {
+            ctx.save();
+            const halo = ctx.createRadialGradient(tip.x, tip.y, 1, tip.x, tip.y, 20);
+            halo.addColorStop(0, "rgba(255, 255, 255, 0.95)");
+            halo.addColorStop(0.35, "rgba(103, 232, 249, 0.65)");
+            halo.addColorStop(1, "rgba(103, 232, 249, 0)");
+
+            ctx.beginPath();
+            ctx.arc(tip.x, tip.y, 20, 0, Math.PI * 2);
+            ctx.fillStyle = halo;
+            ctx.fill();
+
+            // Exact 6px collision core indicator
+            ctx.beginPath();
+            ctx.arc(tip.x, tip.y, 6, 0, Math.PI * 2);
+            ctx.fillStyle = "#ffffff";
+            ctx.fill();
+            ctx.lineWidth = 1.8;
+            ctx.strokeStyle = "#06b6d4";
+            ctx.stroke();
+
+            // Subtle Left / Right badge
+            if (hand.label && hand.label !== "Pointer") {
+              ctx.font = "600 10px Inter, sans-serif";
+              ctx.fillStyle = "rgba(224, 242, 254, 0.85)";
+              ctx.textAlign = "center";
+              ctx.fillText(hand.label.toUpperCase(), tip.x, tip.y + 24);
+            }
+            ctx.restore();
+          }
+        }
+      }
+
+      render(elapsedSec, hands) {
+        const ctx = this.ctx;
+        ctx.clearRect(0, 0, this.width, this.height);
+
+        // 1. Draw floating glossy bubbles
+        if (this.enabled) {
+          for (let i = 0; i < this.bubbles.length; i++) {
+            this.drawGlossyBubble(this.bubbles[i], elapsedSec);
+          }
+        }
+
+        // 2. Draw expanding pop shockwaves
+        for (const sw of this.shockwaves) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(sw.x, sw.y, sw.radius, 0, Math.PI * 2);
+          ctx.strokeStyle = `hsla(${sw.hue}, 95%, 82%, ${Math.max(0, sw.alpha)})`;
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // 3. Draw splash droplets
+        for (const p of this.particles) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+          ctx.fillStyle = `hsla(${p.hue}, 95%, 76%, ${Math.max(0, p.alpha)})`;
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // 4. Draw sparkling bursts
+        for (const s of this.sparkles) {
+          this.drawSparkle(s);
+        }
+
+        // 5. Draw fingertip contact feedback rings
+        for (const cp of this.contactPulses) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(cp.x, cp.y, cp.radius, 0, Math.PI * 2);
+          ctx.strokeStyle = `hsla(${cp.hue}, 100%, 86%, ${Math.max(0, cp.alpha)})`;
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // 6. Draw index fingertip markers
+        this.drawHands(hands);
+      }
+    }
+
+    /**
+     * ============================================================================
+     * APPLICATION BOOTSTRAP & INTEGRATION
+     * Connects HandTrackerModule, BubbleGameLayer, PopAudioEngine & UI HUD
+     * ============================================================================
+     */
+    const videoEl = document.getElementById("webcam-video");
+    const canvasEl = document.getElementById("game-canvas");
+    const startOverlay = document.getElementById("start-overlay");
+    const startCameraBtn = document.getElementById("start-camera-btn");
+    const startDemoBtn = document.getElementById("start-demo-btn");
+    const startBtnText = document.getElementById("start-btn-text");
+    const overlayStatusBox = document.getElementById("overlay-status-box");
+
+    const popCounterEl = document.getElementById("pop-counter");
+    const trackingDotEl = document.getElementById("tracking-dot");
+    const trackingStatusEl = document.getElementById("tracking-status");
+    const bottomHintEl = document.getElementById("bottom-hint");
+    const hintTextEl = document.getElementById("hint-text");
+
+    const toggleBubblesBtn = document.getElementById("toggle-bubbles-btn");
+    const bubbleLayerIndicator = document.getElementById("bubble-layer-indicator");
+    const bubbleLayerLabel = document.getElementById("bubble-layer-label");
+    const densityBtn = document.getElementById("density-btn");
+    const densityLabel = document.getElementById("density-label");
+    const skeletonBtn = document.getElementById("skeleton-btn");
+    const soundBtn = document.getElementById("sound-btn");
+    const soundIconOn = document.getElementById("sound-icon-on");
+    const soundIconOff = document.getElementById("sound-icon-off");
+    const resetBtn = document.getElementById("reset-btn");
+
+    const audioEngine = new PopAudioEngine();
+    const handTracker = new HandTrackerModule(videoEl);
+    const bubbleGame = new BubbleGameLayer({
+      canvas: canvasEl,
+      audioEngine,
+      onScoreChange: (newScore) => {
+        popCounterEl.textContent = String(newScore);
+        popCounterEl.classList.remove("pop-bump");
+        void popCounterEl.offsetWidth;
+        popCounterEl.classList.add("pop-bump");
+      }
+    });
+
+    // Expose modular hooks on window so any existing external hand-tracking
+    // scripts on the page can subscribe or integrate seamlessly.
+    window.AetherPop = {
+      handTracker,
+      bubbleGame,
+      audioEngine
+    };
+
+    let inputMode = "idle"; // "camera" | "pointer"
+    let pointerHands = [];
+
+    function showOverlayMessage(msg) {
+      overlayStatusBox.textContent = msg;
+      overlayStatusBox.classList.remove("hidden");
+    }
+
+    function hideStartOverlay() {
+      startOverlay.classList.add("opacity-0", "pointer-events-none");
+      setTimeout(() => {
+        startOverlay.classList.add("hidden");
+      }, 500);
+      bottomHintEl.classList.remove("opacity-0");
+    }
+
+    function enablePointerFallbackMode(reasonMessage) {
+      inputMode = "pointer";
+      canvasEl.classList.add("pointer-mode");
+      trackingDotEl.className =
+        "w-2.5 h-2.5 rounded-full bg-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.85)]";
+      trackingStatusEl.textContent = "Touch / Pointer Mode";
+      hintTextEl.textContent = "Move your finger or cursor across the bubbles to pop them";
+
+      if (reasonMessage) {
+        showOverlayMessage(reasonMessage);
+      }
+      hideStartOverlay();
+    }
+
+    // Pointer / Touch fallback handlers when camera is unavailable or declined
+    const updatePointer = (clientX, clientY) => {
+      if (inputMode !== "pointer") return;
+      pointerHands = [
+        {
+          id: "pointer-0",
+          label: "Pointer",
+          indexTip: { x: clientX, y: clientY },
+          landmarks: null
+        }
+      ];
+    };
+
+    canvasEl.addEventListener("pointermove", (e) => {
+      updatePointer(e.clientX, e.clientY);
+    });
+
+    canvasEl.addEventListener("pointerdown", (e) => {
+      audioEngine.unlock();
+      updatePointer(e.clientX, e.clientY);
+    });
+
+    canvasEl.addEventListener("pointerleave", () => {
+      if (inputMode === "pointer") pointerHands = [];
+    });
+
+    // Start Camera + MediaPipe HandLandmarker
+    startCameraBtn.addEventListener("click", async () => {
+      audioEngine.unlock();
+      startCameraBtn.disabled = true;
+      startBtnText.textContent = "Initializing Hand Tracking...";
+
+      try {
+        await handTracker.initialize((statusMsg) => {
+          startBtnText.textContent = statusMsg;
+        });
+
+        startBtnText.textContent = "Requesting Camera Access...";
+        await handTracker.startCamera();
+
+        inputMode = "camera";
+        trackingDotEl.className =
+          "w-2.5 h-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.9)]";
+        trackingStatusEl.textContent = "Dual-Hand Camera Active";
+        hideStartOverlay();
+      } catch (err) {
+        console.warn("Camera initialization failed, switching to fallback:", err);
+        startCameraBtn.disabled = false;
+        startBtnText.textContent = "Enable Camera & Play";
+        showOverlayMessage(
+          `Camera access was unavailable (${err.message || "Permission denied"}). You can retry or continue with Touch / Mouse Fallback Mode.`
+        );
+      }
+    });
+
+    // Start Touch / Mouse Fallback directly
+    startDemoBtn.addEventListener("click", () => {
+      audioEngine.unlock();
+      enablePointerFallbackMode();
+    });
+
+    // HUD Controls
+    toggleBubblesBtn.addEventListener("click", () => {
+      const nextState = !bubbleGame.enabled;
+      bubbleGame.setEnabled(nextState);
+      bubbleLayerLabel.textContent = nextState ? "Bubbles: ON" : "Bubbles: OFF";
+      bubbleLayerIndicator.className = nextState
+        ? "w-2 h-2 rounded-full bg-emerald-400"
+        : "w-2 h-2 rounded-full bg-slate-400";
+    });
+
+    densityBtn.addEventListener("click", () => {
+      const preset = bubbleGame.cycleDensity();
+      densityLabel.textContent = preset.name;
+    });
+
+    skeletonBtn.addEventListener("click", () => {
+      const visible = bubbleGame.toggleSkeleton();
+      skeletonBtn.classList.toggle("text-cyan-300", visible);
+      skeletonBtn.classList.toggle("text-slate-400", !visible);
+    });
+
+    soundBtn.addEventListener("click", () => {
+      audioEngine.unlock();
+      const nextSound = !audioEngine.enabled;
+      audioEngine.setEnabled(nextSound);
+      soundIconOn.classList.toggle("hidden", !nextSound);
+      soundIconOff.classList.toggle("hidden", nextSound);
+    });
+
+    resetBtn.addEventListener("click", () => {
+      bubbleGame.resetScore();
+    });
+
+    window.addEventListener("resize", () => {
+      bubbleGame.resize();
+    });
+
+    // Main 60fps Animation & Tracking Loop
+    let lastFrameTime = performance.now();
+    const startTime = lastFrameTime;
+
+    function mainLoop(now) {
+      const dt = (now - lastFrameTime) / 1000;
+      lastFrameTime = now;
+      const elapsedSec = (now - startTime) / 1000;
+
+      let activeHands = [];
+      if (inputMode === "camera") {
+        activeHands = handTracker.processFrame(now, bubbleGame.width, bubbleGame.height);
+        if (activeHands.length > 0) {
+          const labels = activeHands.map((h) => h.label).join(" & ");
+          trackingStatusEl.textContent = `${labels} Hand${activeHands.length > 1 ? "s" : ""} Detected`;
+        } else {
+          trackingStatusEl.textContent = "Scanning for Hands...";
+        }
+      } else if (inputMode === "pointer") {
+        activeHands = pointerHands;
+      }
+
+      bubbleGame.update(dt, elapsedSec, activeHands);
+      bubbleGame.render(elapsedSec, activeHands);
+
+      requestAnimationFrame(mainLoop);
+    }
+
+    window.addEventListener("load", () => {
+      requestAnimationFrame(mainLoop);
+    });
+  </script>
+</body>
+</html>
